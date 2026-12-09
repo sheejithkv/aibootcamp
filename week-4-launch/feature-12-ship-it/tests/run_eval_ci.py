@@ -17,12 +17,19 @@ Environment variables required:
     LLM_PROVIDER   — e.g. groq
     GROQ_API_KEY   — your Groq API key (set as a GitHub secret)
     GROQ_MODEL     — e.g. llama-3.3-70b-versatile
-    VECTOR_DB_PATH — path for Chroma to store its data (e.g. /tmp/ci-chroma)
+    EVAL_REQUEST_INTERVAL_SECONDS — delay before each LLM call (default: 6)
+
+Each standalone run uses a fresh temporary Chroma directory instead of
+VECTOR_DB_PATH from the application environment.
 """
 import asyncio
 import json
+import math
+import os
 import sys
+import tempfile
 from pathlib import Path
+from unittest.mock import patch
 
 # Add repo root so shared/ is importable.
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -31,9 +38,30 @@ sys.path.insert(0, str(REPO_ROOT))
 CASES_PATH = Path(__file__).parent / "eval_cases_example.json"
 
 PASS_RATE_THRESHOLD = 0.7
+DEFAULT_REQUEST_INTERVAL_SECONDS = 6.0
+
+
+def request_interval() -> float:
+    raw = os.environ.get("EVAL_REQUEST_INTERVAL_SECONDS", str(DEFAULT_REQUEST_INTERVAL_SECONDS))
+    try:
+        seconds = float(raw)
+    except ValueError as exc:
+        raise ValueError("EVAL_REQUEST_INTERVAL_SECONDS must be a finite non-negative number") from exc
+    if not math.isfinite(seconds) or seconds < 0:
+        raise ValueError("EVAL_REQUEST_INTERVAL_SECONDS must be a finite non-negative number")
+    return seconds
+
+
+def paced_call(original_call, seconds: float):
+    async def call(*args, **kwargs):
+        if seconds:
+            await asyncio.sleep(seconds)
+        return await original_call(*args, **kwargs)
+    return call
 
 
 async def main() -> int:
+    from shared import eval_harness, llm_client, router
     from shared.eval_harness import EvalCase, run_eval
 
     if not CASES_PATH.exists():
@@ -43,8 +71,13 @@ async def main() -> int:
     raw = json.loads(CASES_PATH.read_text())
     cases = [EvalCase(**c) for c in raw]
 
-    print(f"[eval-ci] Running {len(cases)} eval cases ...", flush=True)
-    report = await run_eval(cases)
+    seconds = request_interval()
+    call = paced_call(llm_client.call_llm, seconds)
+    print(f"[eval-ci] Running {len(cases)} eval cases (LLM delay: {seconds:g}s) ...", flush=True)
+    # Both modules import call_llm by name. Pace both classification and
+    # answer generation, and restore their original bindings on exit.
+    with patch.object(router, "call_llm", call), patch.object(eval_harness, "call_llm", call):
+        report = await run_eval(cases)
 
     print(f"[eval-ci] Results: {report.passed}/{report.total} passed  (pass_rate={report.pass_rate:.2f})", flush=True)
 
@@ -69,6 +102,20 @@ async def main() -> int:
     return 0
 
 
+def standalone_main() -> int:
+    # Set the path before importing shared.config or the vector store.
+    # The temporary directory is owned only by this invocation; no existing
+    # database is opened or removed. This entry point is intended for a fresh
+    # standalone process, not for use inside the running web application.
+    try:
+        request_interval()
+    except ValueError as exc:
+        print(f"[eval-ci] ERROR: {exc}", file=sys.stderr, flush=True)
+        return 1
+    with tempfile.TemporaryDirectory(prefix="aibootcamp-eval-") as db_path:
+        with patch.dict(os.environ, {"VECTOR_DB_PATH": db_path}):
+            return asyncio.run(main())
+
+
 if __name__ == "__main__":
-    exit_code = asyncio.run(main())
-    sys.exit(exit_code)
+    sys.exit(standalone_main())

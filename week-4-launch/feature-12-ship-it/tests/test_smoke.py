@@ -139,3 +139,71 @@ def test_eval_classifier_contract_and_isolated_retrieval(monkeypatch):
     report = asyncio.run(h.run_eval([h.EvalCase(question="internal runbook?", expected_intent="domain_question", expected_source="rag", expected_answer_contains=["runbook"])]))
     assert report.pass_rate == 1.0
     assert report.cases[0].actual_intent == "domain_question"
+
+
+
+@pytest.fixture
+def eval_runner():
+    path = ROOT / "week-4-launch/feature-12-ship-it/tests/run_eval_ci.py"
+    spec = importlib.util.spec_from_file_location("bootcamp_eval_runner_test", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_eval_runner_isolates_database(eval_runner, monkeypatch, tmp_path):
+    import os
+    existing = tmp_path / "existing-db"
+    existing.mkdir()
+    marker = existing / "keep.txt"
+    marker.write_text("preserve me")
+    monkeypatch.setenv("VECTOR_DB_PATH", str(existing))
+    monkeypatch.delenv("EVAL_REQUEST_INTERVAL_SECONDS", raising=False)
+    paths = []
+
+    async def fake_main():
+        path = Path(os.environ["VECTOR_DB_PATH"])
+        assert path.is_dir()
+        assert path != existing
+        paths.append(path)
+        return 0
+
+    monkeypatch.setattr(eval_runner, "main", fake_main)
+    assert eval_runner.standalone_main() == 0
+    assert eval_runner.standalone_main() == 0
+    assert len(set(paths)) == 2
+    assert all(not path.exists() for path in paths)
+    assert os.environ["VECTOR_DB_PATH"] == str(existing)
+    assert marker.read_text() == "preserve me"
+
+
+def test_eval_request_pacing(eval_runner, monkeypatch):
+    calls = []
+
+    async def fake_sleep(seconds):
+        calls.append(("sleep", seconds))
+
+    async def fake_llm(value):
+        calls.append(("llm", value))
+        return value
+
+    monkeypatch.delenv("EVAL_REQUEST_INTERVAL_SECONDS", raising=False)
+    monkeypatch.setattr(eval_runner.asyncio, "sleep", fake_sleep)
+    assert eval_runner.request_interval() == 6.0
+    wrapped = eval_runner.paced_call(fake_llm, eval_runner.request_interval())
+
+    async def exercise():
+        assert await wrapped("classify") == "classify"
+        assert await wrapped("answer") == "answer"
+
+    asyncio.run(exercise())
+    assert calls == [("sleep", 6.0), ("llm", "classify"),
+                     ("sleep", 6.0), ("llm", "answer")]
+    monkeypatch.setenv("EVAL_REQUEST_INTERVAL_SECONDS", "0")
+    assert eval_runner.request_interval() == 0
+
+
+@pytest.mark.parametrize("value", ["-1", "nan", "inf", "invalid"])
+def test_eval_invalid_interval(eval_runner, monkeypatch, value):
+    monkeypatch.setenv("EVAL_REQUEST_INTERVAL_SECONDS", value)
+    assert eval_runner.standalone_main() == 1
