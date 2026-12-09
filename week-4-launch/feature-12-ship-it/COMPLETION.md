@@ -15,3 +15,7 @@ The standalone runner automatically uses a fresh temporary Chroma directory, lea
 The CI workflow is at `.github/workflows/bootcamp-f11-f12.yml`; a live eval is skipped when no Groq secret is configured. The 70% threshold checks golden cases, not full production correctness.
 
 Scope and limitations: this remains a single-process bootcamp application, bound to loopback by default. There is no production authentication or durable session/document metadata store. Chroma's data directory is persisted, but in-memory records are not; the uploads volume is reserved by the exercise and the current upload handler does not persist raw files there. Do not expose this app to untrusted clients. A trusted provider configuration is required. Existing solution directories are left as instructional references. No cluster changes or remote tooling are needed for the tests.
+
+## Validation evidence
+
+See [Week 4 validation evidence](VALIDATION.md) for the WSL test outputs, deployment checks, GitHub Actions job results and outstanding limitations recorded on 2026-12-09.
