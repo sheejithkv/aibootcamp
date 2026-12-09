@@ -64,14 +64,14 @@ class EvalReport(BaseModel):
 
 
 _EVAL_SYSTEM = (
-    "You are a helpful assistant for Alpine Trail Co., an outdoor gear retailer. "
-    "Answer clearly and concisely in plain English."
+    "You are an enterprise Kubernetes/OpenShift SRE assistant. "
+    "Answer clearly; never invent site-specific configuration or runbook details."
 )
 
 
 async def run_eval(
     test_cases: list[EvalCase],
-    tenant_id: str = "default",
+    tenant_id: str = "__bootcamp_eval__",
 ) -> EvalReport:
     """
     Run all test cases and return a report.
@@ -87,7 +87,12 @@ async def run_eval(
 
         # ── Classify the question (same as smart_chat does) ──
         classification = await classify_query(case.question)
-        actual_intent  = classification.get("intent", "unclear")
+        actual_intent = classification.get("intent") or {
+            "general": "general_question",
+            "domain": "domain_question",
+            "professional_document": "domain_question",
+            "ambiguous": "unclear",
+        }.get(classification.get("query_type"), "unclear")
         needs_retrieval = classification.get("needs_retrieval", False)
         confidence      = classification.get("confidence", 0.0)
 
@@ -96,10 +101,10 @@ async def run_eval(
         high_confidence = confidence > 0.6
 
         if high_confidence and needs_retrieval:
-            chunks = vector_search(case.question, top_k=3, tenant_id=tenant_id)
+            chunks = vector_search(case.question, top_k=5, filters={"tenant_id": tenant_id}, tenant_id=tenant_id)
             actual_source = "rag"
         elif not high_confidence:
-            chunks = vector_search(case.question, top_k=3, tenant_id=tenant_id)
+            chunks = vector_search(case.question, top_k=3, filters={"tenant_id": tenant_id}, tenant_id=tenant_id)
             actual_source = "hybrid"
         else:
             actual_source = "llm"

@@ -1,0 +1,66 @@
+name: Bootcamp F11-F12 validation
+on:
+  push:
+    branches: [main, sheejith-dev]
+  pull_request:
+    branches: [main, sheejith-dev]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    env:
+      LLM_PROVIDER: groq
+      GROQ_API_KEY: bootcamp-ci-placeholder
+      VECTOR_DB_PATH: /tmp/bootcamp-ci-chroma
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: pip install -r requirements.txt
+      - run: python -m pytest week-4-launch/feature-12-ship-it/tests/test_smoke.py -v
+  container:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build image
+        run: docker build -f week-4-launch/feature-12-ship-it/Dockerfile -t bootcamp-sre:ci .
+      - name: Validate container startup, UI and non-root user
+        run: |
+          set -eu
+          docker run -d --name bootcamp-ci -p 127.0.0.1:8000:8000 -e LLM_PROVIDER=groq -e GROQ_API_KEY=bootcamp-ci-placeholder bootcamp-sre:ci
+          trap 'docker logs bootcamp-ci; docker rm -f bootcamp-ci' EXIT
+          ready=0
+          for i in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:8000/api/health >/dev/null; then ready=1; break; fi
+            sleep 2
+          done
+          test "$ready" -eq 1
+          curl -fsS http://127.0.0.1:8000/ >/dev/null
+          test "$(docker exec bootcamp-ci id -u)" -ne 0
+  live-eval:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    needs: smoke
+    env:
+      LLM_PROVIDER: groq
+      GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+      GROQ_MODEL: llama-3.3-70b-versatile
+      VECTOR_DB_PATH: /tmp/bootcamp-eval-chroma
+    steps:
+      - uses: actions/checkout@v4
+        if: env.GROQ_API_KEY != ''
+      - uses: actions/setup-python@v5
+        if: env.GROQ_API_KEY != ''
+        with:
+          python-version: '3.12'
+          cache: pip
+      - if: env.GROQ_API_KEY != ''
+        run: pip install -r requirements.txt
+      - if: env.GROQ_API_KEY != ''
+        run: python week-4-launch/feature-12-ship-it/tests/run_eval_ci.py
+      - if: env.GROQ_API_KEY == ''
+        run: echo 'Live model eval skipped because GROQ_API_KEY is not configured.'

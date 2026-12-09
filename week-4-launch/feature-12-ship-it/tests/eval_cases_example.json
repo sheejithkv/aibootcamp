@@ -1,71 +1,83 @@
 [
   {
     "id": "gen-001",
-    "question": "What is down fill power and why does it matter for sleeping bags?",
+    "question": "What is a Kubernetes Pod?",
     "expected_intent": "general_question",
     "expected_source": "llm",
-    "expected_answer_contains": ["warmth", "insulation"]
+    "expected_answer_contains": [
+      "container"
+    ]
   },
   {
     "id": "gen-002",
-    "question": "How should I break in new hiking boots before a long trail?",
+    "question": "What does a Kubernetes readiness probe determine?",
     "expected_intent": "general_question",
     "expected_source": "llm",
-    "expected_answer_contains": ["wear", "blister"]
+    "expected_answer_contains": [
+      "traffic"
+    ]
   },
   {
     "id": "gen-003",
-    "question": "What is the difference between DWR coating and a waterproof membrane?",
+    "question": "What is the purpose of a Kubernetes Service?",
     "expected_intent": "general_question",
     "expected_source": "llm",
-    "expected_answer_contains": ["water", "membrane"]
+    "expected_answer_contains": [
+      "network"
+    ]
+  },
+  {
+    "id": "gen-004",
+    "question": "What does a Kubernetes PersistentVolumeClaim request?",
+    "expected_intent": "general_question",
+    "expected_source": "llm",
+    "expected_answer_contains": [
+      "storage"
+    ]
+  },
+  {
+    "id": "gen-005",
+    "question": "What does CPU throttling mean in Kubernetes?",
+    "expected_intent": "general_question",
+    "expected_source": "llm",
+    "expected_answer_contains": [
+      "CPU"
+    ]
+  },
+  {
+    "id": "gen-006",
+    "question": "What does an HTTP 503 status generally indicate?",
+    "expected_intent": "general_question",
+    "expected_source": "llm",
+    "expected_answer_contains": [
+      "unavailable"
+    ]
   },
   {
     "id": "dom-001",
-    "question": "What hiking boots do you carry for wide feet?",
+    "question": "According to our internal runbook, who owns escalation for OpenShift API outages?",
     "expected_intent": "domain_question",
     "expected_source": null,
     "expected_answer_contains": []
   },
   {
     "id": "dom-002",
-    "question": "What is Alpine Trail Co.'s return policy on worn gear?",
+    "question": "What is our internal change approval policy for production MachineConfig updates?",
     "expected_intent": "domain_question",
     "expected_source": null,
     "expected_answer_contains": []
   },
   {
     "id": "dom-003",
-    "question": "Do you stock technical climbing harnesses?",
+    "question": "According to our internal incident procedures, which team approves storage failover?",
     "expected_intent": "domain_question",
     "expected_source": null,
     "expected_answer_contains": []
   },
   {
     "id": "dom-004",
-    "question": "Which backpacks do you recommend for a 5-day backcountry trip?",
+    "question": "What are our organization-specific recovery objectives for the production Kubernetes platform?",
     "expected_intent": "domain_question",
-    "expected_source": null,
-    "expected_answer_contains": []
-  },
-  {
-    "id": "act-001",
-    "question": "I need to exchange my hiking jacket for a different size.",
-    "expected_intent": "action_request",
-    "expected_source": null,
-    "expected_answer_contains": []
-  },
-  {
-    "id": "act-002",
-    "question": "Please create a support ticket for my broken trekking pole tip.",
-    "expected_intent": "action_request",
-    "expected_source": null,
-    "expected_answer_contains": []
-  },
-  {
-    "id": "unc-001",
-    "question": "hmm",
-    "expected_intent": "unclear",
     "expected_source": null,
     "expected_answer_contains": []
   }

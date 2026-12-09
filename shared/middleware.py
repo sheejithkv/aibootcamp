@@ -15,12 +15,14 @@ Two middleware classes are provided:
                          responses as errors for the error-rate counter.
 
 Usage in main.py:
-    app.add_middleware(RequestIDMiddleware)
     app.add_middleware(TimingMiddleware)
+    app.add_middleware(RequestIDMiddleware)
 
-The middleware order matters: RequestIDMiddleware should be added first (outermost)
+The middleware order matters: RequestIDMiddleware should be added last (outermost)
 so the request_id is available when TimingMiddleware records the request.
 """
+import logging
+import re
 import time
 import uuid
 from contextvars import ContextVar
@@ -29,6 +31,8 @@ from fastapi import Request, Response
 from starlette.middleware.base import BaseHTTPMiddleware
 
 from shared import metrics
+
+_log = logging.getLogger(__name__)
 
 # ContextVar lets us carry the request_id through the async call chain
 # without threading issues (each coroutine has its own copy).
@@ -53,12 +57,16 @@ class RequestIDMiddleware(BaseHTTPMiddleware):
     """
 
     async def dispatch(self, request: Request, call_next):
-        request_id = request.headers.get("X-Request-ID") or str(uuid.uuid4())
-        _request_id_var.set(request_id)
+        supplied = request.headers.get("X-Request-ID", "")
+        request_id = supplied if re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", supplied) else str(uuid.uuid4())
+        token = _request_id_var.set(request_id)
         request.state.request_id = request_id
-        response: Response = await call_next(request)
-        response.headers["X-Request-ID"] = request_id
-        return response
+        try:
+            response: Response = await call_next(request)
+            response.headers["X-Request-ID"] = request_id
+            return response
+        finally:
+            _request_id_var.reset(token)
 
 
 class TimingMiddleware(BaseHTTPMiddleware):
@@ -75,9 +83,11 @@ class TimingMiddleware(BaseHTTPMiddleware):
 
         start = time.perf_counter()
         had_error = False
+        status_code = 500
         try:
             response: Response = await call_next(request)
-            had_error = response.status_code >= 500
+            status_code = response.status_code
+            had_error = status_code >= 500
             return response
         except Exception:
             had_error = True
@@ -85,3 +95,10 @@ class TimingMiddleware(BaseHTTPMiddleware):
         finally:
             duration_ms = (time.perf_counter() - start) * 1000
             metrics.record_request(duration_ms=duration_ms, had_error=had_error)
+            _log.info("API request", extra={
+                "request_id": getattr(request.state, "request_id", ""),
+                "method": request.method,
+                "path": request.url.path,
+                "duration_ms": round(duration_ms, 2),
+                "status_code": status_code,
+            })

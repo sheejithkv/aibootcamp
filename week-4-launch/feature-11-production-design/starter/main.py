@@ -1,28 +1,6 @@
-"""
-Feature 11: Production Design — starter
+"""Feature 11: SRE assistant observability and evaluation.
 
-Your task: make this AI assistant production-ready.
-
-Four TODOs in this file. Everything else (F1-F10 endpoints) is wired up
-and working — you're adding the production layer on top.
-
-Part A — Observability (TODOs 1–3):
-  TODO 1: Initialize structured JSON logging at startup
-  TODO 2: Attach RequestIDMiddleware and TimingMiddleware to the app
-  TODO 3: Enable rate limiting on /api/chat and /api/sessions/{id}/agent/run
-
-Part B — Eval Harness (TODO 4):
-  TODO 4: Implement the eval run logic in POST /api/eval/run
-
-Hints:
-  - shared/logging_config.py  → setup_logging()
-  - shared/middleware.py      → RequestIDMiddleware, TimingMiddleware
-  - shared/metrics.py         → get_metrics(), set_eval_result()
-  - shared/eval_harness.py    → EvalCase, EvalReport, run_eval()
-  - slowapi docs: https://slowapi.readthedocs.io/en/latest/
-
-Run with:
-    uvicorn main:app --reload --port 8000
+Run: uvicorn main:app --port 8000
 """
 import base64
 import json
@@ -35,6 +13,9 @@ from typing import Any
 from fastapi import BackgroundTasks, Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
+from slowapi import Limiter, _rate_limit_exceeded_handler
+from slowapi.errors import RateLimitExceeded
+from slowapi.util import get_remote_address
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
@@ -45,6 +26,8 @@ from shared.document_store import (
     save_chunk, save_document, update_document,
 )
 from shared.eval_harness import EvalCase, EvalReport, run_eval
+from shared.logging_config import setup_logging
+from shared.middleware import RequestIDMiddleware, TimingMiddleware
 from shared.ingestion import CHUNKING_STRATEGIES, extract_pages, extract_text
 from shared.llm_client import analyze_image, call_llm, synthesize_speech, transcribe_audio
 from shared.mcp_client import (
@@ -87,17 +70,7 @@ OPENAPI_TAGS = [
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # =========================================================================
-    # TODO 1: Initialize structured JSON logging.
-    #
-    # Import setup_logging from shared.logging_config and call it here.
-    # This replaces the default plain-text log format with machine-readable
-    # JSON lines — each log line becomes a searchable JSON object in your
-    # log aggregator (Datadog, Loki, CloudWatch).
-    #
-    # from shared.logging_config import setup_logging
-    # setup_logging()
-    # =========================================================================
+    setup_logging()
     await check_provider_config()
     yield
 
@@ -109,42 +82,13 @@ app = FastAPI(
     openapi_tags=OPENAPI_TAGS,
 )
 
-# =============================================================================
-# TODO 2: Add request tracing and latency middleware.
-#
-# Import RequestIDMiddleware and TimingMiddleware from shared.middleware.
-# Add them both to `app` using app.add_middleware().
-#
-# Order matters: RequestIDMiddleware should be added first (outermost) so the
-# request_id is set before TimingMiddleware records the request.
-#
-# from shared.middleware import RequestIDMiddleware, TimingMiddleware
-# app.add_middleware(RequestIDMiddleware)
-# app.add_middleware(TimingMiddleware)
-# =============================================================================
+# Starlette inserts middleware in reverse registration order.
+app.add_middleware(TimingMiddleware)
+app.add_middleware(RequestIDMiddleware)
 
-
-# =============================================================================
-# TODO 3: Enable rate limiting with slowapi.
-#
-# Install: pip install slowapi
-# Then uncomment the block below.
-#
-# from slowapi import Limiter, _rate_limit_exceeded_handler
-# from slowapi.errors import RateLimitExceeded
-# from slowapi.util import get_remote_address
-#
-# limiter = Limiter(key_func=get_remote_address)
-# app.state.limiter = limiter
-# app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
-#
-# Then add `http_request: Request` as the first parameter of the endpoints
-# you want to rate-limit and decorate them:
-#
-#   @app.post("/api/chat")
-#   @limiter.limit("60/minute")
-#   async def chat(http_request: Request, request: ChatRequest) -> ChatResponse:
-# =============================================================================
+limiter = Limiter(key_func=get_remote_address)
+app.state.limiter = limiter
+app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
 
 # ---------------------------------------------------------------------------
@@ -209,16 +153,17 @@ class MultimodalChatResponse(BaseModel):
 # ---------------------------------------------------------------------------
 
 @app.post("/api/chat", response_model=ChatResponse, tags=["F1 · Hello AI"])
-async def chat(request: ChatRequest) -> ChatResponse:
+@limiter.limit("60/minute")
+async def chat(request: Request, payload: ChatRequest) -> ChatResponse:
     messages = [
-        {"role": "system", "content": "You are a helpful AI assistant for [YOUR_DOMAIN]. Answer clearly and concisely."},
-        {"role": "user", "content": request.message},
+        {"role": "system", "content": "You are a helpful AI assistant for enterprise Kubernetes and OpenShift platform engineering, SRE, and production incident troubleshooting. Answer clearly and concisely."},
+        {"role": "user", "content": payload.message},
     ]
     result = await call_llm(messages)
     return ChatResponse(response=result.content or "")
 
 
-_STRUCTURED_SYSTEM_PROMPT = """You are a helpful AI assistant for [YOUR_DOMAIN].
+_STRUCTURED_SYSTEM_PROMPT = """You are a helpful AI assistant for enterprise Kubernetes and OpenShift platform engineering, SRE, and production incident troubleshooting.
 Respond ONLY with JSON: {"intent": "...", "answer": "...", "confidence": 0.0, "sources_needed": false}"""
 
 
@@ -230,9 +175,10 @@ def _parse_structured(raw_text: str) -> StructuredResponse:
 
 
 @app.post("/api/chat/structured", response_model=StructuredResponse, tags=["F2 · Prompt Mastery"])
-async def chat_structured(request: ChatRequest) -> StructuredResponse:
+@limiter.limit("60/minute")
+async def chat_structured(request: Request, payload: ChatRequest) -> StructuredResponse:
     result = await call_llm(
-        [{"role": "system", "content": _STRUCTURED_SYSTEM_PROMPT}, {"role": "user", "content": request.message}],
+        [{"role": "system", "content": _STRUCTURED_SYSTEM_PROMPT}, {"role": "user", "content": payload.message}],
         temperature=0.3, response_format={"type": "json_object"},
     )
     return _parse_structured(result.content or "")
@@ -343,9 +289,9 @@ async def search_stats() -> dict:
 # Feature 6: Smart Router (carry-forward)
 # ---------------------------------------------------------------------------
 
-_SMART_SYSTEM_PROMPT = "You are a helpful AI assistant for [YOUR_DOMAIN]. Answer clearly and concisely in plain English."
-_SMART_RAG_SYSTEM_PROMPT = "You are a helpful AI assistant for [YOUR_DOMAIN]. Use the provided document excerpts to answer accurately."
-_SMART_HYBRID_SYSTEM_PROMPT = "You are a helpful AI assistant for [YOUR_DOMAIN]. Some excerpts have been retrieved — use them if helpful."
+_SMART_SYSTEM_PROMPT = "You are a helpful AI assistant for enterprise Kubernetes and OpenShift platform engineering, SRE, and production incident troubleshooting. Answer clearly and concisely in plain English."
+_SMART_RAG_SYSTEM_PROMPT = "You are a helpful AI assistant for enterprise Kubernetes and OpenShift platform engineering, SRE, and production incident troubleshooting. Use the provided document excerpts to answer accurately."
+_SMART_HYBRID_SYSTEM_PROMPT = "You are a helpful AI assistant for enterprise Kubernetes and OpenShift platform engineering, SRE, and production incident troubleshooting. Some excerpts have been retrieved — use them if helpful."
 
 
 def _build_context_block(chunks: list[dict]) -> str:
@@ -435,11 +381,12 @@ async def retrieval_memory_recent(limit: int = 20, tenant_id: str = Depends(get_
 # ---------------------------------------------------------------------------
 
 @app.post("/api/sessions/{session_id}/agent/run", tags=["F7 · First Agent"])
-async def agent_run(session_id: str, request: AgentRequest, tenant_id: str = Depends(get_tenant_id)) -> dict:
+@limiter.limit("30/minute")
+async def agent_run(request: Request, session_id: str, payload: AgentRequest, tenant_id: str = Depends(get_tenant_id)) -> dict:
     session = get_session(session_id, tenant_id=tenant_id)
     if session is None:
         raise HTTPException(status_code=404, detail=f"Session '{session_id}' not found.")
-    return await run_agent_with_mcp(message=request.message, session_id=session_id, tenant_id=tenant_id)
+    return await run_agent_with_mcp(message=payload.message, session_id=session_id, tenant_id=tenant_id)
 
 
 # ---------------------------------------------------------------------------
@@ -566,7 +513,7 @@ async def multimodal_chat(session_id: str = Form(...), message: str = Form(""), 
         return MultimodalChatResponse(modality="voice", answer=smart_resp.answer, source=smart_resp.source,
                                       chunks_used=list(smart_resp.chunks_used), confidence=smart_resp.confidence,
                                       retrieval_method=smart_resp.retrieval_method, transcript=transcript,
-                                      audio_base64=audio_base64, audio_mime="audio/mpeg")
+                                      audio_base64=audio_base64, audio_mime="audio/mpeg" if audio_base64 else None)
     if modality == "vision":
         image_bytes  = await image.read()  # type: ignore[union-attr]
         text_prompt  = prompt or message or "Describe this image in detail."
@@ -598,19 +545,18 @@ async def get_metrics_endpoint() -> dict:
 
 @app.post("/api/eval/run", tags=["F11 · Production Design"])
 async def eval_run() -> EvalReport:
-    # =========================================================================
-    # TODO 4: Implement the eval run logic.
-    #
-    # Steps:
-    #   1. Check that _EVAL_CASES_PATH exists (raise 404 if not).
-    #   2. Load and parse the JSON file into a list of EvalCase objects.
-    #   3. Call run_eval(cases) — it's async, so await it.
-    #   4. Store the report with metrics.set_eval_result(report.model_dump()).
-    #   5. Return the report.
-    #
-    # Hint: json.loads(_EVAL_CASES_PATH.read_text()) gives you a list of dicts.
-    # =========================================================================
-    raise HTTPException(status_code=501, detail="TODO 4: implement eval_run()")
+    if not _EVAL_CASES_PATH.is_file():
+        raise HTTPException(status_code=404, detail="Eval cases file not found.")
+    try:
+        raw = json.loads(_EVAL_CASES_PATH.read_text(encoding="utf-8"))
+        if not isinstance(raw, list) or not raw:
+            raise ValueError("Expected a non-empty list of eval cases")
+        cases = [EvalCase(**case) for case in raw]
+    except (OSError, ValueError, TypeError) as exc:
+        raise HTTPException(status_code=500, detail="Invalid eval cases file.") from exc
+    report = await run_eval(cases)
+    metrics.set_eval_result(report.model_dump())
+    return report
 
 
 @app.get("/api/eval/last", tags=["F11 · Production Design"])

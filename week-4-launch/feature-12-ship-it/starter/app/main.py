@@ -1,21 +1,4 @@
-"""
-Feature 12: Ship It — starter
-
-This file is the complete Feature 11 application. No new server logic is
-needed in main.py for Feature 12. The new work is in:
-
-  starter/Dockerfile          — fill in 3 TODOs
-  starter/docker-compose.yml  — fill in 3 TODOs
-
-Once your Dockerfile and docker-compose.yml are complete, run:
-
-    cd week-4-launch/feature-12-ship-it/
-    docker compose up --build
-
-Then open http://localhost:8000 — same app, now running in a container.
-
-All Feature 1–11 endpoints work exactly as before.
-"""
+"""Feature 12: Containerized SRE assistant with observability and evaluation."""
 import base64
 import json
 import logging
@@ -61,21 +44,9 @@ from shared.vector_store import (
     add_chunks, delete_document_chunks, get_stats as vector_get_stats, search as vector_search,
 )
 
-try:
-    from slowapi import Limiter, _rate_limit_exceeded_handler
-    from slowapi.errors import RateLimitExceeded
-    from slowapi.util import get_remote_address
-    _limiter: Limiter | None = Limiter(key_func=get_remote_address)
-    _RATE_LIMITING = True
-except ImportError:
-    _limiter = None
-    _RATE_LIMITING = False
-
-
-def _rl(rate: str):
-    def deco(func):
-        return _limiter.limit(rate)(func) if _limiter else func  # type: ignore[union-attr]
-    return deco
+from slowapi import Limiter, _rate_limit_exceeded_handler
+from slowapi.errors import RateLimitExceeded
+from slowapi.util import get_remote_address
 
 _log = logging.getLogger(__name__)
 
@@ -110,7 +81,7 @@ app = FastAPI(
     title="My AI BlockSeBlock Assistant",
     description=(
         "Domain-Specific AI Assistant — AI Engineering Bootcamp, BlockseBlock\n\n"
-        "Feature 12 starter: fill in Dockerfile and docker-compose.yml TODOs, then run:\n"
+        "Feature 12: containerized SRE assistant. Run:\n"
         "  cd week-4-launch/feature-12-ship-it/ && docker compose up --build"
     ),
     version="12.0.0",
@@ -118,12 +89,13 @@ app = FastAPI(
     openapi_tags=OPENAPI_TAGS,
 )
 
-app.add_middleware(RequestIDMiddleware)
+# Starlette inserts middleware in reverse registration order.
 app.add_middleware(TimingMiddleware)
+app.add_middleware(RequestIDMiddleware)
 
-if _RATE_LIMITING and _limiter is not None:
-    app.state.limiter = _limiter
-    app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)  # type: ignore[arg-type]
+limiter = Limiter(key_func=get_remote_address)
+app.state.limiter = limiter
+app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
 
 class ChatRequest(BaseModel):
@@ -180,17 +152,17 @@ class MultimodalChatResponse(BaseModel):
 
 
 @app.post("/api/chat", response_model=ChatResponse, tags=["F1 · Hello AI"])
-@_rl("60/minute")
-async def chat(http_request: Request, request: ChatRequest) -> ChatResponse:
+@limiter.limit("60/minute")
+async def chat(request: Request, payload: ChatRequest) -> ChatResponse:
     messages = [
-        {"role": "system", "content": "You are a helpful AI assistant for [YOUR_DOMAIN]. Answer clearly and concisely."},
-        {"role": "user", "content": request.message},
+        {"role": "system", "content": "You are a helpful AI assistant for enterprise Kubernetes and OpenShift platform engineering, SRE, and production incident troubleshooting. Answer clearly and concisely."},
+        {"role": "user", "content": payload.message},
     ]
     result = await call_llm(messages)
     return ChatResponse(response=result.content or "")
 
 
-_STRUCTURED_SYSTEM_PROMPT = """You are a helpful AI assistant for [YOUR_DOMAIN].
+_STRUCTURED_SYSTEM_PROMPT = """You are a helpful AI assistant for enterprise Kubernetes and OpenShift platform engineering, SRE, and production incident troubleshooting.
 Respond ONLY with JSON: {"intent": "...", "answer": "...", "confidence": 0.0, "sources_needed": false}"""
 
 
@@ -202,10 +174,10 @@ def _parse_structured(raw_text: str) -> StructuredResponse:
 
 
 @app.post("/api/chat/structured", response_model=StructuredResponse, tags=["F2 · Prompt Mastery"])
-@_rl("60/minute")
-async def chat_structured(http_request: Request, request: ChatRequest) -> StructuredResponse:
+@limiter.limit("60/minute")
+async def chat_structured(request: Request, payload: ChatRequest) -> StructuredResponse:
     result = await call_llm(
-        [{"role": "system", "content": _STRUCTURED_SYSTEM_PROMPT}, {"role": "user", "content": request.message}],
+        [{"role": "system", "content": _STRUCTURED_SYSTEM_PROMPT}, {"role": "user", "content": payload.message}],
         temperature=0.3, response_format={"type": "json_object"},
     )
     return _parse_structured(result.content or "")
@@ -304,9 +276,9 @@ async def search_stats() -> dict:
     return vector_get_stats()
 
 
-_SMART_SYSTEM_PROMPT = "You are a helpful AI assistant for [YOUR_DOMAIN]. Answer clearly and concisely in plain English."
-_SMART_RAG_SYSTEM_PROMPT = "You are a helpful AI assistant for [YOUR_DOMAIN]. Use the provided document excerpts to answer accurately."
-_SMART_HYBRID_SYSTEM_PROMPT = "You are a helpful AI assistant for [YOUR_DOMAIN]. Some excerpts have been retrieved — use them if helpful."
+_SMART_SYSTEM_PROMPT = "You are a helpful AI assistant for enterprise Kubernetes and OpenShift platform engineering, SRE, and production incident troubleshooting. Answer clearly and concisely in plain English."
+_SMART_RAG_SYSTEM_PROMPT = "You are a helpful AI assistant for enterprise Kubernetes and OpenShift platform engineering, SRE, and production incident troubleshooting. Use the provided document excerpts to answer accurately."
+_SMART_HYBRID_SYSTEM_PROMPT = "You are a helpful AI assistant for enterprise Kubernetes and OpenShift platform engineering, SRE, and production incident troubleshooting. Some excerpts have been retrieved — use them if helpful."
 
 
 def _build_context_block(chunks: list[dict]) -> str:
@@ -392,12 +364,12 @@ async def retrieval_memory_recent(limit: int = 20, tenant_id: str = Depends(get_
 
 
 @app.post("/api/sessions/{session_id}/agent/run", tags=["F7 · First Agent"])
-@_rl("30/minute")
-async def agent_run(http_request: Request, session_id: str, request: AgentRequest, tenant_id: str = Depends(get_tenant_id)) -> dict:
+@limiter.limit("30/minute")
+async def agent_run(request: Request, session_id: str, payload: AgentRequest, tenant_id: str = Depends(get_tenant_id)) -> dict:
     session = get_session(session_id, tenant_id=tenant_id)
     if session is None:
         raise HTTPException(status_code=404, detail=f"Session '{session_id}' not found.")
-    return await run_agent_with_mcp(message=request.message, session_id=session_id, tenant_id=tenant_id)
+    return await run_agent_with_mcp(message=payload.message, session_id=session_id, tenant_id=tenant_id)
 
 
 @app.post("/api/agent/plan", tags=["F8 · Multi-Step Agent"])
@@ -508,7 +480,7 @@ async def multimodal_chat(session_id: str = Form(...), message: str = Form(""), 
             audio_base64 = base64.b64encode(audio_out).decode()
         except NotImplementedError:
             pass
-        return MultimodalChatResponse(modality="voice", answer=smart_resp.answer, source=smart_resp.source, chunks_used=list(smart_resp.chunks_used), confidence=smart_resp.confidence, retrieval_method=smart_resp.retrieval_method, transcript=transcript, audio_base64=audio_base64, audio_mime="audio/mpeg")
+        return MultimodalChatResponse(modality="voice", answer=smart_resp.answer, source=smart_resp.source, chunks_used=list(smart_resp.chunks_used), confidence=smart_resp.confidence, retrieval_method=smart_resp.retrieval_method, transcript=transcript, audio_base64=audio_base64, audio_mime="audio/mpeg" if audio_base64 else None)
     if modality == "vision":
         image_bytes = await image.read()  # type: ignore[union-attr]
         text_prompt = prompt or message or "Describe this image in detail."
@@ -530,10 +502,15 @@ async def get_metrics() -> dict:
 
 @app.post("/api/eval/run", tags=["F11 · Production Design"])
 async def eval_run() -> EvalReport:
-    if not _EVAL_CASES_PATH.exists():
-        raise HTTPException(status_code=404, detail=f"Eval cases file not found at {_EVAL_CASES_PATH}.")
-    raw = json.loads(_EVAL_CASES_PATH.read_text())
-    cases = [EvalCase(**c) for c in raw]
+    if not _EVAL_CASES_PATH.is_file():
+        raise HTTPException(status_code=404, detail="Eval cases file not found.")
+    try:
+        raw = json.loads(_EVAL_CASES_PATH.read_text(encoding="utf-8"))
+        if not isinstance(raw, list) or not raw:
+            raise ValueError("Expected a non-empty list of eval cases")
+        cases = [EvalCase(**case) for case in raw]
+    except (OSError, ValueError, TypeError) as exc:
+        raise HTTPException(status_code=500, detail="Invalid eval cases file.") from exc
     report = await run_eval(cases)
     metrics.set_eval_result(report.model_dump())
     return report
@@ -571,7 +548,7 @@ async def provider_info() -> dict:
         "voice_model": model_map.get(voice_name) if voice_name != llm_name else None,
         "vlm_provider": vlm_name if vlm_name != llm_name else None,
         "vlm_model": settings.vlm_model if vlm_name != llm_name else None,
-        "rate_limiting": _RATE_LIMITING,
+        "rate_limiting": True,
     }
 
 
